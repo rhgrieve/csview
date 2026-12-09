@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=CSView
+GenericName=CSV Viewer
+Comment=View, search and edit CSV files
+Exec=csview %F
+Icon=io.github.rhgrieve.Csview
+Terminal=false
+Type=Application
+Categories=GTK;GNOME;Utility;Office;Spreadsheet;
+MimeType=text/csv;text/tab-separated-values;text/x-csv;
+Keywords=csv;tsv;table;spreadsheet;data;
+StartupNotify=true

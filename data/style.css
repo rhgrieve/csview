@@ -1,0 +1,133 @@
+/* ---------- Grid ---------- */
+columnview.csview-grid {
+  background-color: @view_bg_color;
+}
+
+columnview.csview-grid > header > button {
+  font-weight: 700;
+  padding-top: 7px;
+  padding-bottom: 7px;
+}
+
+columnview.csview-grid > listview > row:nth-child(even):not(:selected) {
+  background-color: alpha(currentColor, 0.035);
+}
+
+columnview.csview-grid > listview > row > cell {
+  padding: 0;
+}
+
+.csview-grid .cell,
+.csview-grid .row-number {
+  padding: 5px 10px;
+}
+
+.csview-grid .cell.active {
+  box-shadow: inset 0 0 0 2px @accent_color;
+  border-radius: 5px;
+  background-color: alpha(@accent_bg_color, 0.08);
+}
+
+.csview-grid .cell.numeric {
+  font-feature-settings: "tnum";
+}
+
+.csview-grid .cell.empty {
+  opacity: 0.28;
+}
+
+.csview-grid .cell.edited {
+  color: @accent_color;
+  font-weight: 600;
+}
+
+.csview-grid .row-number {
+  font-family: monospace;
+  font-size: 0.85em;
+  font-feature-settings: "tnum";
+  opacity: 0.45;
+}
+
+.csview-grid .row-number.new-row {
+  color: @accent_color;
+  font-family: inherit;
+  font-weight: 700;
+  opacity: 1;
+}
+
+/* ---------- Filter chips ---------- */
+.filter-bar {
+  background-color: alpha(@accent_bg_color, 0.06);
+}
+
+button.filter-chip {
+  border-radius: 999px;
+  padding: 2px 10px;
+  min-height: 24px;
+  background-color: alpha(@accent_bg_color, 0.16);
+  color: @accent_color;
+  font-weight: 600;
+}
+
+button.filter-chip:hover {
+  background-color: alpha(@accent_bg_color, 0.26);
+}
+
+/* ---------- Status bar ---------- */
+.statusbar {
+  padding: 4px 14px;
+  font-size: 0.85em;
+}
+
+.statusbar label {
+  opacity: 0.65;
+}
+
+/* ---------- Stats sidebar ---------- */
+.type-badge {
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 0.8em;
+  font-weight: 700;
+}
+
+.type-badge.type-number { color: @accent_color; background-color: alpha(@accent_bg_color, 0.16); }
+.type-badge.type-date   { color: @purple_3;     background-color: alpha(@purple_3, 0.16); }
+.type-badge.type-bool   { color: @success_color; background-color: alpha(@success_color, 0.16); }
+.type-badge.type-text   { background-color: alpha(currentColor, 0.1); }
+
+.stat-value {
+  font-feature-settings: "tnum";
+  font-weight: 600;
+}
+
+levelbar.top-bar trough {
+  min-height: 6px;
+  border-radius: 999px;
+  background-color: alpha(currentColor, 0.08);
+}
+
+levelbar.top-bar block.filled {
+  border-radius: 999px;
+  background-color: @accent_bg_color;
+}
+
+levelbar.top-bar block.empty {
+  background-color: transparent;
+}
+
+/* ---------- Cell editor ---------- */
+popover.cell-editor > contents {
+  padding: 10px;
+}
+
+/* ---------- Shortcuts dialog ---------- */
+.kbd {
+  min-width: 14px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 0.85em;
+  font-weight: 600;
+  background-color: alpha(currentColor, 0.07);
+  box-shadow: inset 0 -2px alpha(currentColor, 0.14), inset 0 0 0 1px alpha(currentColor, 0.1);
+}

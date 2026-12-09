@@ -1,0 +1,6 @@
+id,name,email,age,signup_date,active,balance
+1,Ada Lovelace,ada@example.com,36,2024-01-15,true,1520.50
+2,"Hopper, Grace",grace@example.com,85,2023-11-02,false,
+3,Alan Turing,alan@example.com,41,2024-06-23,true,98.10
+4,Katherine Johnson,,101,2022-08-26,yes,3000
+5,"Margaret ""Maggie"" Hamilton",margaret@example.com,,2025-02-17,no,-12.75

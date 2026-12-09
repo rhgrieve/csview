@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.rhgrieve.Csview</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <name>CSView</name>
+  <summary>View, search and edit CSV files</summary>
+  <description>
+    <p>A fast, native viewer and editor for comma, semicolon, tab and pipe-separated files.</p>
+    <ul>
+      <li>Opens files with millions of rows instantly</li>
+      <li>Detects delimiters, encodings, headers and column types</li>
+      <li>Search, sort and filter by column</li>
+      <li>Column statistics: sums, means, medians, ranges and most common values</li>
+      <li>Edit cells, insert and delete rows with undo, and save in the original format</li>
+    </ul>
+  </description>
+  <url type="homepage">https://rhgrieve.github.io/csview/</url>
+  <url type="vcs-browser">https://github.com/rhgrieve/csview</url>
+  <launchable type="desktop-id">io.github.rhgrieve.Csview.desktop</launchable>
+  <provides><binary>csview</binary></provides>
+  <requires><display_length compare="ge">360</display_length></requires>
+  <supports><control>keyboard</control><control>pointing</control></supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-09"/>
+  </releases>
+</component>
