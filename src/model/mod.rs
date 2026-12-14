@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod bench;
 pub mod history;
+pub mod links;
 pub mod loader;
 pub mod query;
 pub mod stats;

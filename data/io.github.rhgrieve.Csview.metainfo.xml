@@ -22,6 +22,14 @@
   <supports><control>keyboard</control><control>pointing</control></supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.0" date="2026-12-14">
+      <description>
+        <ul>
+          <li>Cells containing a web address or email address are shown as links. Ctrl+click (or Alt+Enter) opens them.</li>
+          <li>New Wrap Text option (Alt+Z) shows long and multi-line values on several lines. The setting is remembered.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-09"/>
   </releases>
 </component>

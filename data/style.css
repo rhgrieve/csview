@@ -32,6 +32,12 @@ columnview.csview-grid > listview > row > cell {
   font-feature-settings: "tnum";
 }
 
+.csview-grid .cell.link {
+  color: @accent_color;
+  text-decoration-line: underline;
+  text-decoration-color: alpha(@accent_color, 0.45);
+}
+
 .csview-grid .cell.empty {
   opacity: 0.28;
 }

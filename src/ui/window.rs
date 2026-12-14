@@ -15,6 +15,7 @@ use super::stats_panel::StatsPanel;
 use super::{filter_dialog, format, shortcuts};
 use crate::APP_ID;
 use crate::model::history::{Command, Effect, History};
+use crate::model::links::link_target;
 use crate::model::query::{self, Query, SortCol};
 use crate::model::store::Store;
 use crate::model::{loader, stats, writer};
@@ -40,7 +41,9 @@ pub struct Inner {
     active: Cell<Option<(u32, usize)>>,
     /// Cell widgets currently bound, so the active cell can be highlighted and
     /// the editor popover anchored to it.
-    bound: RefCell<HashMap<(u32, usize), gtk::Inscription>>,
+    bound: RefCell<HashMap<(u32, usize), gtk::Widget>>,
+    /// Wrap long cell text onto several lines (app-wide "app.wrap" state).
+    wrap: Cell<bool>,
     /// The cell being edited in the popover.
     editing: Cell<Option<(u32, usize)>>,
 
@@ -326,6 +329,7 @@ impl Window {
             columns: RefCell::default(),
             active: Cell::new(None),
             bound: RefCell::default(),
+            wrap: Cell::new(app_wrap_state(app)),
             editing: Cell::new(None),
             title,
             stack,
@@ -348,6 +352,14 @@ impl Window {
         this.setup_actions();
         this.setup_signals();
         this.update_chrome();
+
+        // Follow the app-wide "Wrap Text" toggle.
+        if let Some(action) = app.lookup_action("wrap") {
+            action.connect_state_notify(weak!(this, |this, a| {
+                let on = a.state().and_then(|v| v.get::<bool>()).unwrap_or(false);
+                this.set_wrap(on);
+            }));
+        }
 
         // Keep the window state alive until the window is destroyed.
         let keep = RefCell::new(Some(this.clone()));
@@ -373,6 +385,7 @@ impl Window {
             let cell = obj.downcast_ref::<gtk::ColumnViewCell>().unwrap();
             let label = gtk::Inscription::builder()
                 .xalign(1.0)
+                .yalign(0.0)
                 .css_classes(["row-number"])
                 .build();
             cell.set_child(Some(&label));
@@ -436,6 +449,14 @@ impl Window {
         );
         add("copy-cell", Box::new(weak!(self, |this| this.copy_cell())));
         add("copy-rows", Box::new(weak!(self, |this| this.copy_rows())));
+        add(
+            "open-link",
+            Box::new(weak!(self, |this| {
+                if let Some((id, col)) = this.active.get() {
+                    this.open_link(id, col);
+                }
+            })),
+        );
         add(
             "show-all-columns",
             Box::new(weak!(self, |this| {
@@ -512,6 +533,8 @@ impl Window {
             ("<Control>KP_Enter", "win.insert-row"),
             ("<Control>c", "win.copy-cell"),
             ("<Control><Shift>c", "win.copy-rows"),
+            ("<Alt>Return", "win.open-link"),
+            ("<Alt>KP_Enter", "win.open-link"),
             ("<Control>z", "win.undo"),
             ("<Control><Shift>z", "win.redo"),
             ("<Control>y", "win.redo"),
@@ -813,37 +836,63 @@ impl Window {
     }
 
     fn cell_factory(&self, col: usize, numeric: bool) -> gtk::SignalListItemFactory {
+        let wrap = self.wrap.get();
         let factory = gtk::SignalListItemFactory::new();
         factory.connect_setup(weak!(self, |this, _, obj| {
             let cell = obj.downcast_ref::<gtk::ColumnViewCell>().unwrap();
-            let label = gtk::Inscription::builder()
-                .xalign(if numeric { 1.0 } else { 0.0 })
-                .text_overflow(gtk::InscriptionOverflow::EllipsizeEnd)
-                .css_classes(if numeric {
-                    vec!["cell", "numeric"]
-                } else {
-                    vec!["cell"]
-                })
-                .build();
+            let classes = if numeric {
+                vec!["cell", "numeric"]
+            } else {
+                vec!["cell"]
+            };
+            let xalign = if numeric { 1.0 } else { 0.0 };
+            // Inscription is the fast single-line cell; wrapping needs a Label,
+            // which sizes its height to the text.
+            let widget: gtk::Widget = if wrap {
+                gtk::Label::builder()
+                    .xalign(xalign)
+                    .yalign(0.0)
+                    .wrap(true)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
+                    .natural_wrap_mode(gtk::NaturalWrapMode::Word)
+                    .lines(WRAP_MAX_LINES)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .css_classes(classes)
+                    .build()
+                    .upcast()
+            } else {
+                gtk::Inscription::builder()
+                    .xalign(xalign)
+                    .text_overflow(gtk::InscriptionOverflow::EllipsizeEnd)
+                    .css_classes(classes)
+                    .build()
+                    .upcast()
+            };
             // Clicking a cell makes it active (without claiming the event, so
-            // row selection still happens).
+            // row selection still happens). Ctrl+click on a link opens it.
             let click = gtk::GestureClick::new();
             click.connect_pressed(weak!(this, |this, g, _, _, _| {
-                if let Some((col, id)) = g.widget().and_then(|w| cell_data(&w)) {
-                    this.set_active(Some((id, col)));
+                let Some((col, id)) = g.widget().and_then(|w| cell_data(&w)) else {
+                    return;
+                };
+                this.set_active(Some((id, col)));
+                let ctrl = g
+                    .current_event_state()
+                    .contains(gdk::ModifierType::CONTROL_MASK);
+                if ctrl && this.open_link(id, col) {
+                    // Don't let the list treat it as a Ctrl+click selection toggle.
+                    g.set_state(gtk::EventSequenceState::Claimed);
                 }
             }));
-            label.add_controller(click);
-            cell.set_child(Some(&label));
+            widget.add_controller(click);
+            cell.set_child(Some(&widget));
         }));
         factory.connect_unbind(weak!(self, |this, _, obj| {
             let cell = obj.downcast_ref::<gtk::ColumnViewCell>().unwrap();
-            let Some(label) = cell.child().and_downcast::<gtk::Inscription>() else {
-                return;
-            };
-            if let Some(key) = cell_data(label.upcast_ref()).map(|(c, id)| (id, c)) {
+            let Some(widget) = cell.child() else { return };
+            if let Some(key) = cell_data(&widget).map(|(c, id)| (id, c)) {
                 let mut bound = this.bound.borrow_mut();
-                if bound.get(&key) == Some(&label) {
+                if bound.get(&key) == Some(&widget) {
                     bound.remove(&key);
                 }
             }
@@ -853,41 +902,88 @@ impl Window {
             let Some(item) = cell.item().and_downcast::<RowItem>() else {
                 return;
             };
-            let label = cell.child().and_downcast::<gtk::Inscription>().unwrap();
+            let Some(widget) = cell.child() else { return };
             let id = item.id();
             let store = this.store.read().unwrap();
             let text = store.cell(id, col);
+            let link = link_target(text);
             if text.trim().is_empty() {
-                label.set_text(Some("—"));
-                label.add_css_class("empty");
-                label.set_tooltip_text(None);
+                set_cell_text(&widget, "—");
+                widget.add_css_class("empty");
+                widget.set_tooltip_text(None);
             } else {
-                label.remove_css_class("empty");
-                if text.contains(['\n', '\r']) {
-                    label.set_text(Some(
+                widget.remove_css_class("empty");
+                let multiline = text.contains(['\n', '\r']);
+                if wrap {
+                    set_cell_text(&widget, &text.replace("\r\n", "\n"));
+                } else if multiline {
+                    set_cell_text(
+                        &widget,
                         &text.replace("\r\n", " ⏎ ").replace(['\n', '\r'], " ⏎ "),
-                    ));
-                    label.set_tooltip_text(Some(text));
+                    );
                 } else {
-                    label.set_text(Some(text));
-                    label.set_tooltip_text((text.len() > 48).then_some(text));
+                    set_cell_text(&widget, text);
                 }
+                let long = if wrap {
+                    text.len() > 400
+                } else {
+                    multiline || text.len() > 48
+                };
+                let tooltip = match (&link, long) {
+                    (Some(_), true) => Some(format!("{text}\nCtrl+click to open")),
+                    (Some(_), false) => Some("Ctrl+click to open".to_string()),
+                    (None, true) => Some(text.to_string()),
+                    (None, false) => None,
+                };
+                widget.set_tooltip_text(tooltip.as_deref());
             }
-            if store.is_edited(id, col) {
-                label.add_css_class("edited");
-            } else {
-                label.remove_css_class("edited");
-            }
-            if this.active.get() == Some((id, col)) {
-                label.add_css_class("active");
-            } else {
-                label.remove_css_class("active");
-            }
+            widget.set_css_classes_toggle("link", link.is_some());
+            widget.set_cursor_from_name(link.as_ref().map(|_| "pointer"));
+            widget.set_css_classes_toggle("edited", store.is_edited(id, col));
+            widget.set_css_classes_toggle("active", this.active.get() == Some((id, col)));
             // SAFETY: we only ever store and read `(usize, u32)` under this key.
-            unsafe { label.set_data(CELL_KEY, (col, id)) };
-            this.bound.borrow_mut().insert((id, col), label);
+            unsafe { widget.set_data(CELL_KEY, (col, id)) };
+            this.bound.borrow_mut().insert((id, col), widget);
         }));
         factory
+    }
+
+    /// Switch every column between single-line and wrapped cells.
+    fn set_wrap(&self, on: bool) {
+        if self.wrap.replace(on) == on {
+            return;
+        }
+        if self.state.get() != State::Loaded {
+            return;
+        }
+        let numeric: Vec<bool> = {
+            let s = self.store.read().unwrap();
+            s.columns.iter().map(|c| c.ty.right_aligned()).collect()
+        };
+        self.bound.borrow_mut().clear();
+        for (i, c) in self.columns.borrow().iter().enumerate() {
+            c.set_factory(Some(&self.cell_factory(i, numeric[i])));
+        }
+    }
+
+    /// Open the cell's link, if it is one. Returns whether it was a link.
+    fn open_link(&self, id: u32, col: usize) -> bool {
+        let Some(uri) = link_target(self.store.read().unwrap().cell(id, col)) else {
+            return false;
+        };
+        let this = self.clone();
+        gtk::UriLauncher::new(&uri).launch(
+            Some(&self.win),
+            gio::Cancellable::NONE,
+            move |result| {
+                if let Err(e) = result
+                    && !e.matches(gtk::DialogError::Dismissed)
+                {
+                    this.toast(&format!("Couldn't open link: {e}"));
+                }
+            },
+        );
+        true
     }
 
     // ------------------------------------------------------------------
@@ -1545,15 +1641,43 @@ impl Window {
     }
 }
 
-/// Read the `(column, row id)` stashed on a cell's Inscription. Accepts either
-/// the Inscription itself or the ColumnView cell widget that wraps it.
+const WRAP_MAX_LINES: i32 = 8;
+
+/// Read the `(column, row id)` stashed on a cell widget. Accepts either the
+/// cell's content widget or the ColumnView cell widget that wraps it.
 fn cell_data(w: &gtk::Widget) -> Option<(usize, u32)> {
-    let label = w
-        .downcast_ref::<gtk::Inscription>()
-        .cloned()
-        .or_else(|| w.first_child().and_downcast::<gtk::Inscription>())?;
     // SAFETY: only `(usize, u32)` is ever stored under CELL_KEY.
-    unsafe { label.data::<(usize, u32)>(CELL_KEY).map(|p| *p.as_ref()) }
+    let read = |w: &gtk::Widget| unsafe { w.data::<(usize, u32)>(CELL_KEY).map(|p| *p.as_ref()) };
+    read(w).or_else(|| w.first_child().and_then(|c| read(&c)))
+}
+
+fn set_cell_text(w: &gtk::Widget, text: &str) {
+    if let Some(l) = w.downcast_ref::<gtk::Inscription>() {
+        l.set_text(Some(text));
+    } else if let Some(l) = w.downcast_ref::<gtk::Label>() {
+        l.set_text(text);
+    }
+}
+
+/// Current value of the app-wide "app.wrap" toggle.
+fn app_wrap_state(app: &adw::Application) -> bool {
+    app.action_state("wrap")
+        .and_then(|v| v.get::<bool>())
+        .unwrap_or(false)
+}
+
+trait ToggleClass {
+    fn set_css_classes_toggle(&self, class: &str, on: bool);
+}
+
+impl ToggleClass for gtk::Widget {
+    fn set_css_classes_toggle(&self, class: &str, on: bool) {
+        if on {
+            self.add_css_class(class);
+        } else {
+            self.remove_css_class(class);
+        }
+    }
 }
 
 fn display_name(p: &std::path::Path) -> String {
@@ -1606,6 +1730,7 @@ fn primary_menu() -> gio::Menu {
     edit.append(Some("Delete Selected Rows"), Some("win.delete-rows"));
     menu.append_section(None, &edit);
     let view = gio::Menu::new();
+    view.append(Some("Wrap Text"), Some("app.wrap"));
     view.append(Some("Show All Columns"), Some("win.show-all-columns"));
     view.append(Some("Clear Search and Filters"), Some("win.clear-filters"));
     menu.append_section(None, &view);

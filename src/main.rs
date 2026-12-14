@@ -43,8 +43,18 @@ fn main() -> glib::ExitCode {
                 }
             }
         ));
+        // "Wrap Text" is app-wide and remembered; every window follows its state.
+        let wrap =
+            gio::SimpleAction::new_stateful("wrap", None, &ui::settings::wrap().to_variant());
+        wrap.connect_change_state(|a, v| {
+            if let Some(on) = v.and_then(|v| v.get::<bool>()) {
+                a.set_state(&on.to_variant());
+                ui::settings::set_wrap(on);
+            }
+        });
         app.add_action(&new_window);
         app.add_action(&quit);
+        app.add_action(&wrap);
 
         for (action, accels) in [
             ("app.new-window", &["<Control>n"][..]),
@@ -55,6 +65,7 @@ fn main() -> glib::ExitCode {
             ("win.save-as", &["<Control><Shift>s"]),
             ("win.find", &["<Control>f"]),
             ("win.toggle-stats", &["F9"]),
+            ("app.wrap", &["<Alt>z"]),
             ("win.shortcuts", &["<Control>question"]),
         ] {
             app.set_accels_for_action(action, accels);

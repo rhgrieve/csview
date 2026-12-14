@@ -19,6 +19,7 @@ const GROUPS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Search", "Ctrl F"),
             ("Column Statistics", "F9"),
+            ("Wrap Text", "Alt Z"),
             ("Select All Rows", "Ctrl A"),
             ("Move Between Cells", "← → ↑ ↓"),
         ],
@@ -32,6 +33,8 @@ const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("Delete Selected Rows", "Delete"),
             ("Copy Cell", "Ctrl C"),
             ("Copy Selected Rows", "Ctrl Shift C"),
+            ("Open Link", "Ctrl Click"),
+            ("Open Link in Active Cell", "Alt Enter"),
             ("Undo", "Ctrl Z"),
             ("Redo", "Ctrl Shift Z"),
         ],

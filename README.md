@@ -6,6 +6,8 @@ A native viewer and editor for CSV files, built with Rust, GTK 4 and libadwaita.
 - **Reads most delimited files as-is.** It detects the delimiter (`,` `;` tab `|`), the encoding (UTF-8 or Windows-1252, with or without a BOM), the header row, and line endings.
 - **Typed columns.** Each column is detected as integer, decimal, boolean, date, date-time or text. Numbers are right-aligned and sort as numbers; dates sort as dates.
 - **Search, sort, filter.** Search covers all columns. Click a column header to sort it. Right-click a header to sort, filter, hide the column or open its statistics.
+- **Links.** Cells that hold a URL or an email address are shown as links; Ctrl+click opens them (Alt+Enter for the active cell).
+- **Wrap text** (Alt+Z, or the main menu). Long values and multi-line cells wrap onto up to 8 lines, and rows grow to fit. The setting is remembered.
 - **Column statistics** (F9). Shows count, empty and distinct values, sum, mean, median, min and max, the date range, and the most common values. The numbers cover only the rows currently in view, so they respect your search and filters.
 - **Editing.**
   - Edit a cell with F2, Enter or a double-click.
@@ -62,6 +64,8 @@ The build needs a working bubblewrap sandbox, so it doesn't run inside an unpriv
 | Open / Save / Save As | Ctrl+O / Ctrl+S / Ctrl+Shift+S |
 | Search | Ctrl+F (or just start typing) |
 | Column statistics | F9 |
+| Wrap text | Alt+Z |
+| Open link | Ctrl+click, or Alt+Enter on the active cell |
 | Move between cells | Arrow keys |
 | Edit cell | F2, Enter, double-click (Tab moves to the next cell) |
 | Insert row below | Ctrl+Enter |
