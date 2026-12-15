@@ -22,6 +22,14 @@
   <supports><control>keyboard</control><control>pointing</control></supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.1" date="2026-12-15">
+      <description>
+        <ul>
+          <li>Bare domains such as cdc.gov/nchs are recognised as links, and links inside longer text are detected individually. Ctrl+click opens the one under the pointer.</li>
+          <li>Fixed blank extra lines on some rows when Wrap Text is on.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-14">
       <description>
         <ul>

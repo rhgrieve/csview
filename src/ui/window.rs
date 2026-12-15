@@ -15,12 +15,14 @@ use super::stats_panel::StatsPanel;
 use super::{filter_dialog, format, shortcuts};
 use crate::APP_ID;
 use crate::model::history::{Command, Effect, History};
-use crate::model::links::link_target;
+use crate::model::links::{Link, find_links};
 use crate::model::query::{self, Query, SortCol};
 use crate::model::store::Store;
 use crate::model::{loader, stats, writer};
 
 const CELL_KEY: &str = "csview-cell";
+/// The `Vec<Link>` found in a cell widget's displayed text.
+const LINKS_KEY: &str = "csview-links";
 
 pub struct Inner {
     pub win: adw::ApplicationWindow,
@@ -37,6 +39,8 @@ pub struct Inner {
     column_view: gtk::ColumnView,
     gutter: gtk::ColumnViewColumn,
     columns: RefCell<Vec<gtk::ColumnViewColumn>>,
+    /// The column that fills spare width: `(index, estimated width)`.
+    fill_col: Cell<Option<(usize, i32)>>,
     /// The active cell: (row id, column index).
     active: Cell<Option<(u32, usize)>>,
     /// Cell widgets currently bound, so the active cell can be highlighted and
@@ -61,6 +65,10 @@ pub struct Inner {
     position_label: gtk::Label,
     no_results: adw::StatusPage,
     editor: gtk::Popover,
+    /// Lets the user pick a link when a cell holds several.
+    link_menu: gtk::PopoverMenu,
+    /// Invisible widget styled with the accent colour; link spans copy its colour.
+    link_probe: gtk::Box,
     editor_entry: gtk::Entry,
     editor_label: gtk::Label,
 }
@@ -75,6 +83,7 @@ enum State {
 #[derive(Clone)]
 pub struct Window(Rc<Inner>);
 
+#[derive(Clone)]
 struct WeakWindow(Weak<Inner>);
 
 impl WeakWindow {
@@ -260,6 +269,8 @@ impl Window {
         let position_label = gtk::Label::builder().xalign(1.0).build();
         let status = gtk::Box::builder().css_classes(["statusbar"]).build();
         status.append(&dialect_label);
+        let link_probe = gtk::Box::builder().css_classes(["link-probe"]).build();
+        status.append(&link_probe);
         status.append(&position_label);
         let status_revealer = gtk::Revealer::builder().child(&status).build();
         stack
@@ -312,6 +323,9 @@ impl Window {
             .build();
         editor.add_css_class("cell-editor");
         editor.set_parent(&column_view);
+        let link_menu = gtk::PopoverMenu::from_model(None::<&gio::MenuModel>);
+        link_menu.set_has_arrow(true);
+        link_menu.set_parent(&column_view);
 
         let this = Window(Rc::new(Inner {
             win,
@@ -327,6 +341,7 @@ impl Window {
             column_view,
             gutter,
             columns: RefCell::default(),
+            fill_col: Cell::new(None),
             active: Cell::new(None),
             bound: RefCell::default(),
             wrap: Cell::new(app_wrap_state(app)),
@@ -345,6 +360,8 @@ impl Window {
             position_label,
             no_results,
             editor,
+            link_menu,
+            link_probe,
             editor_entry,
             editor_label,
         }));
@@ -352,6 +369,34 @@ impl Window {
         this.setup_actions();
         this.setup_signals();
         this.update_chrome();
+
+        // Link spans carry an explicit colour; refresh it when the theme changes.
+        let sm = adw::StyleManager::default();
+        let recolor = {
+            let weak = this.downgrade();
+            move || {
+                let weak = weak.clone();
+                // Let the CSS update first, then read the new accent colour.
+                glib::idle_add_local_once(move || {
+                    if let Some(this) = weak.upgrade() {
+                        this.recolor_links();
+                    }
+                });
+            }
+        };
+        let r = recolor.clone();
+        sm.connect_dark_notify(move |_| r());
+        let r = recolor.clone();
+        sm.connect_high_contrast_notify(move |_| r());
+        sm.connect_notify_local(Some("accent-color"), move |_, _| recolor());
+
+        // In wrap mode the fill column needs a real width (see fit_columns).
+        if let Some(h) = this.column_view.hadjustment() {
+            h.connect_page_size_notify(weak!(this, |this, _| {
+                let this = this.clone();
+                glib::idle_add_local_once(move || this.fit_columns());
+            }));
+        }
 
         // Follow the app-wide "Wrap Text" toggle.
         if let Some(action) = app.lookup_action("wrap") {
@@ -366,6 +411,7 @@ impl Window {
         this.win.connect_destroy(move |_| {
             if let Some(w) = keep.take() {
                 w.editor.unparent();
+                w.link_menu.unparent();
             }
         });
         this
@@ -449,6 +495,13 @@ impl Window {
         );
         add("copy-cell", Box::new(weak!(self, |this| this.copy_cell())));
         add("copy-rows", Box::new(weak!(self, |this| this.copy_rows())));
+        let open_uri = gio::SimpleAction::new("open-uri", Some(glib::VariantTy::STRING));
+        open_uri.connect_activate(weak!(self, |this, _, v| {
+            if let Some(uri) = v.and_then(|v| v.get::<String>()) {
+                this.launch_uri(&uri);
+            }
+        }));
+        self.win.add_action(&open_uri);
         add(
             "open-link",
             Box::new(weak!(self, |this| {
@@ -464,6 +517,7 @@ impl Window {
                     c.set_visible(true);
                 }
                 this.update_chrome();
+                this.fit_columns();
             })),
         );
         add(
@@ -512,6 +566,7 @@ impl Window {
                     c.set_visible(false);
                 }
                 this.update_chrome();
+                this.fit_columns();
             })),
         );
         add_col(
@@ -787,6 +842,9 @@ impl Window {
         self.model.set_view(view);
         self.state.set(State::Loaded);
         self.stack.set_visible_child_name("table");
+        // Wrap mode sizes the fill column from the view width, known once shown.
+        let this = self.clone();
+        glib::idle_add_local_once(move || this.fit_columns());
         self.update_chrome();
         self.column_view.grab_focus();
         if let Some(path) = &self.store.read().unwrap().path {
@@ -825,9 +883,8 @@ impl Window {
             self.column_view.append_column(&col);
             cols.push(col);
         }
-        if let Some((_, i)) = widest_text {
-            cols[i].set_expand(true);
-        }
+        self.fill_col
+            .set(widest_text.map(|(_, i)| (i, cols[i].fixed_width())));
         let digits = store.n_rows().max(1).to_string().len() as i32;
         self.gutter.set_fixed_width(digits.max(3) * 9 + 24);
         let names: Vec<&str> = store.columns.iter().map(|c| c.name.as_str()).collect();
@@ -854,7 +911,6 @@ impl Window {
                     .yalign(0.0)
                     .wrap(true)
                     .wrap_mode(gtk::pango::WrapMode::WordChar)
-                    .natural_wrap_mode(gtk::NaturalWrapMode::Word)
                     .lines(WRAP_MAX_LINES)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
                     .css_classes(classes)
@@ -871,15 +927,27 @@ impl Window {
             // Clicking a cell makes it active (without claiming the event, so
             // row selection still happens). Ctrl+click on a link opens it.
             let click = gtk::GestureClick::new();
-            click.connect_pressed(weak!(this, |this, g, _, _, _| {
-                let Some((col, id)) = g.widget().and_then(|w| cell_data(&w)) else {
+            click.connect_pressed(weak!(this, |this, g, _, x, y| {
+                let Some(w) = g.widget() else { return };
+                let Some((col, id)) = cell_data(&w) else {
                     return;
                 };
                 this.set_active(Some((id, col)));
                 let ctrl = g
                     .current_event_state()
                     .contains(gdk::ModifierType::CONTROL_MASK);
-                if ctrl && this.open_link(id, col) {
+                if !ctrl {
+                    return;
+                }
+                let links = cell_links(&w);
+                let opened = match link_at(&w, &links, x, y) {
+                    Some(uri) => {
+                        this.launch_uri(&uri);
+                        true
+                    }
+                    None => this.open_links(&w, &links, Some((x, y))),
+                };
+                if opened {
                     // Don't let the list treat it as a Ctrl+click selection toggle.
                     g.set_state(gtk::EventSequenceState::Claimed);
                 }
@@ -906,7 +974,7 @@ impl Window {
             let id = item.id();
             let store = this.store.read().unwrap();
             let text = store.cell(id, col);
-            let link = link_target(text);
+            let mut links = Vec::new();
             if text.trim().is_empty() {
                 set_cell_text(&widget, "—");
                 widget.add_css_class("empty");
@@ -914,31 +982,37 @@ impl Window {
             } else {
                 widget.remove_css_class("empty");
                 let multiline = text.contains(['\n', '\r']);
-                if wrap {
-                    set_cell_text(&widget, &text.replace("\r\n", "\n"));
+                let shown = if wrap {
+                    text.replace("\r\n", "\n")
                 } else if multiline {
-                    set_cell_text(
-                        &widget,
-                        &text.replace("\r\n", " ⏎ ").replace(['\n', '\r'], " ⏎ "),
-                    );
+                    text.replace("\r\n", " ⏎ ").replace(['\n', '\r'], " ⏎ ")
                 } else {
-                    set_cell_text(&widget, text);
-                }
+                    text.to_string()
+                };
+                links = find_links(&shown);
+                set_cell_text(&widget, &shown);
                 let long = if wrap {
                     text.len() > 400
                 } else {
                     multiline || text.len() > 48
                 };
-                let tooltip = match (&link, long) {
-                    (Some(_), true) => Some(format!("{text}\nCtrl+click to open")),
-                    (Some(_), false) => Some("Ctrl+click to open".to_string()),
+                let hint = match links.len() {
+                    0 => None,
+                    1 => Some("Ctrl+click to open"),
+                    _ => Some("Ctrl+click a link to open it"),
+                };
+                let tooltip = match (hint, long) {
+                    (Some(h), true) => Some(format!("{text}\n\n{h}")),
+                    (Some(h), false) => Some(h.to_string()),
                     (None, true) => Some(text.to_string()),
                     (None, false) => None,
                 };
                 widget.set_tooltip_text(tooltip.as_deref());
             }
-            widget.set_css_classes_toggle("link", link.is_some());
-            widget.set_cursor_from_name(link.as_ref().map(|_| "pointer"));
+            widget.set_cursor_from_name((!links.is_empty()).then_some("pointer"));
+            set_link_attrs(&widget, &links, &this.link_probe.color());
+            // SAFETY: we only ever store and read `Vec<Link>` under this key.
+            unsafe { widget.set_data(LINKS_KEY, links) };
             widget.set_css_classes_toggle("edited", store.is_edited(id, col));
             widget.set_css_classes_toggle("active", this.active.get() == Some((id, col)));
             // SAFETY: we only ever store and read `(usize, u32)` under this key.
@@ -964,26 +1038,116 @@ impl Window {
         for (i, c) in self.columns.borrow().iter().enumerate() {
             c.set_factory(Some(&self.cell_factory(i, numeric[i])));
         }
+        self.fit_columns();
     }
 
-    /// Open the cell's link, if it is one. Returns whether it was a link.
-    fn open_link(&self, id: u32, col: usize) -> bool {
-        let Some(uri) = link_target(self.store.read().unwrap().cell(id, col)) else {
-            return false;
+    /// Let the fill column take the spare width. Normally that's `expand`, but
+    /// ColumnView measures row heights at a column's fixed width, not its
+    /// expanded one, so wrapped rows would get phantom lines. When wrapping,
+    /// give the fill column an explicit width that fills the view instead.
+    fn fit_columns(&self) {
+        let Some((i, base)) = self.fill_col.get() else {
+            return;
         };
-        let this = self.clone();
-        gtk::UriLauncher::new(&uri).launch(
-            Some(&self.win),
-            gio::Cancellable::NONE,
-            move |result| {
-                if let Err(e) = result
-                    && !e.matches(gtk::DialogError::Dismissed)
-                {
-                    this.toast(&format!("Couldn't open link: {e}"));
+        let cols = self.columns.borrow();
+        let Some(col) = cols.get(i) else { return };
+        if !self.wrap.get() {
+            if !col.expands() {
+                col.set_fixed_width(base);
+                col.set_expand(true);
+            }
+            return;
+        }
+        col.set_expand(false);
+        let view = self
+            .column_view
+            .hadjustment()
+            .map_or(0, |h| h.page_size() as i32);
+        let others: i32 = cols
+            .iter()
+            .enumerate()
+            .filter(|(j, c)| *j != i && c.is_visible())
+            .map(|(_, c)| c.fixed_width().max(0))
+            .sum();
+        let width = (view - others - self.gutter.fixed_width() - 2).max(base);
+        if col.fixed_width() != width {
+            col.set_fixed_width(width);
+        }
+    }
+
+    /// Alt+Enter: open the active cell's link, or offer a choice of links.
+    fn open_link(&self, id: u32, col: usize) {
+        let Some(w) = self.bound.borrow().get(&(id, col)).cloned() else {
+            return;
+        };
+        let links = cell_links(&w);
+        if !self.open_links(&w, &links, None) {
+            self.toast("No link in this cell");
+        }
+    }
+
+    /// Open the only link in a cell, or pop up a menu when there are several.
+    /// The menu points at `at` (cell coordinates) or else at the cell's text.
+    /// Returns false if the cell has no links.
+    fn open_links(&self, cell: &gtk::Widget, links: &[Link], at: Option<(f64, f64)>) -> bool {
+        let mut uris: Vec<&str> = Vec::new();
+        for l in links {
+            if !uris.contains(&l.uri.as_str()) {
+                uris.push(&l.uri);
+            }
+        }
+        match uris.as_slice() {
+            [] => false,
+            [uri] => {
+                self.launch_uri(uri);
+                true
+            }
+            _ => {
+                let menu = gio::Menu::new();
+                for uri in uris {
+                    let shown = uri.strip_prefix("mailto:").unwrap_or(uri);
+                    // Menu labels treat "_" as a mnemonic marker.
+                    let item = gio::MenuItem::new(Some(&shown.replace('_', "__")), None);
+                    item.set_action_and_target_value(Some("win.open-uri"), Some(&uri.to_variant()));
+                    menu.append_item(&item);
                 }
-            },
-        );
-        true
+                self.link_menu.set_menu_model(Some(&menu));
+                let rect = cell.compute_bounds(&self.column_view).map(|b| {
+                    let (x, w) = match at {
+                        Some((x, _)) => (b.x() + x as f32, 1.0),
+                        None => {
+                            // Point at the text, not the middle of a wide cell.
+                            let text = cell_text(cell);
+                            let tw = cell.create_pango_layout(Some(&text)).pixel_size().0;
+                            (b.x(), b.width().min(tw as f32 + 20.0))
+                        }
+                    };
+                    gdk::Rectangle::new(x as i32, b.y() as i32, w as i32, b.height() as i32)
+                });
+                self.link_menu.set_pointing_to(rect.as_ref());
+                self.link_menu.popup();
+                true
+            }
+        }
+    }
+
+    fn launch_uri(&self, uri: &str) {
+        let this = self.clone();
+        gtk::UriLauncher::new(uri).launch(Some(&self.win), gio::Cancellable::NONE, move |result| {
+            if let Err(e) = result
+                && !e.matches(gtk::DialogError::Dismissed)
+            {
+                this.toast(&format!("Couldn't open link: {e}"));
+            }
+        });
+    }
+
+    /// Re-apply link colours to the visible cells (after a theme change).
+    fn recolor_links(&self) {
+        let color = self.link_probe.color();
+        for w in self.bound.borrow().values() {
+            set_link_attrs(w, &cell_links(w), &color);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1649,6 +1813,79 @@ fn cell_data(w: &gtk::Widget) -> Option<(usize, u32)> {
     // SAFETY: only `(usize, u32)` is ever stored under CELL_KEY.
     let read = |w: &gtk::Widget| unsafe { w.data::<(usize, u32)>(CELL_KEY).map(|p| *p.as_ref()) };
     read(w).or_else(|| w.first_child().and_then(|c| read(&c)))
+}
+
+/// The links found when the cell was bound.
+fn cell_links(w: &gtk::Widget) -> Vec<Link> {
+    // SAFETY: only `Vec<Link>` is ever stored under LINKS_KEY.
+    unsafe { w.data::<Vec<Link>>(LINKS_KEY).map(|p| p.as_ref().clone()) }.unwrap_or_default()
+}
+
+/// Underline and colour each link span of a cell's text.
+fn set_link_attrs(w: &gtk::Widget, links: &[Link], color: &gdk::RGBA) {
+    let attrs = (!links.is_empty()).then(|| {
+        let list = gtk::pango::AttrList::new();
+        let c = |v: f32| (v.clamp(0.0, 1.0) * 65535.0) as u16;
+        for l in links {
+            let (start, end) = (l.range.start as u32, l.range.end as u32);
+            let mut u = gtk::pango::AttrInt::new_underline(gtk::pango::Underline::Single);
+            u.set_start_index(start);
+            u.set_end_index(end);
+            list.insert(u);
+            let mut f = gtk::pango::AttrColor::new_foreground(
+                c(color.red()),
+                c(color.green()),
+                c(color.blue()),
+            );
+            f.set_start_index(start);
+            f.set_end_index(end);
+            list.insert(f);
+        }
+        list
+    });
+    if let Some(l) = w.downcast_ref::<gtk::Inscription>() {
+        l.set_attributes(attrs.as_ref());
+    } else if let Some(l) = w.downcast_ref::<gtk::Label>() {
+        l.set_attributes(attrs.as_ref());
+    }
+}
+
+/// The link under widget coordinates `(x, y)`, if any.
+fn link_at(w: &gtk::Widget, links: &[Link], x: f64, y: f64) -> Option<String> {
+    if links.is_empty() {
+        return None;
+    }
+    let scale = gtk::pango::SCALE as f64;
+    let (layout, ox, oy) = if let Some(l) = w.downcast_ref::<gtk::Label>() {
+        let (ox, oy) = l.layout_offsets();
+        (l.layout(), ox as f64, oy as f64)
+    } else {
+        // Inscription doesn't expose its layout: rebuild an equivalent one
+        // (same text and font) and place it the way Inscription does.
+        let l = w.downcast_ref::<gtk::Inscription>()?;
+        let layout = w.create_pango_layout(l.text().as_deref());
+        let (lw, lh) = layout.pixel_size();
+        let ox = (l.xalign() as f64 * (w.width() - lw) as f64).max(0.0);
+        let oy = (l.yalign() as f64 * (w.height() - lh) as f64).max(0.0);
+        (layout, ox, oy)
+    };
+    let (inside, index, _) =
+        layout.xy_to_index(((x - ox) * scale) as i32, ((y - oy) * scale) as i32);
+    let index = index as usize;
+    inside
+        .then(|| links.iter().find(|l| l.range.contains(&index)))
+        .flatten()
+        .map(|l| l.uri.clone())
+}
+
+fn cell_text(w: &gtk::Widget) -> String {
+    if let Some(l) = w.downcast_ref::<gtk::Inscription>() {
+        l.text().map(|t| t.to_string()).unwrap_or_default()
+    } else if let Some(l) = w.downcast_ref::<gtk::Label>() {
+        l.text().to_string()
+    } else {
+        String::new()
+    }
 }
 
 fn set_cell_text(w: &gtk::Widget, text: &str) {

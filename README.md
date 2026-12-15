@@ -6,7 +6,7 @@ A native viewer and editor for CSV files, built with Rust, GTK 4 and libadwaita.
 - **Reads most delimited files as-is.** It detects the delimiter (`,` `;` tab `|`), the encoding (UTF-8 or Windows-1252, with or without a BOM), the header row, and line endings.
 - **Typed columns.** Each column is detected as integer, decimal, boolean, date, date-time or text. Numbers are right-aligned and sort as numbers; dates sort as dates.
 - **Search, sort, filter.** Search covers all columns. Click a column header to sort it. Right-click a header to sort, filter, hide the column or open its statistics.
-- **Links.** Cells that hold a URL or an email address are shown as links; Ctrl+click opens them (Alt+Enter for the active cell).
+- **Links.** Web addresses (including bare domains like `cdc.gov/nchs`) and email addresses are shown as links, also when they're part of longer text. Ctrl+click opens the one under the pointer; Alt+Enter opens the active cell's link, or lets you pick when it has several.
 - **Wrap text** (Alt+Z, or the main menu). Long values and multi-line cells wrap onto up to 8 lines, and rows grow to fit. The setting is remembered.
 - **Column statistics** (F9). Shows count, empty and distinct values, sum, mean, median, min and max, the date range, and the most common values. The numbers cover only the rows currently in view, so they respect your search and filters.
 - **Editing.**
